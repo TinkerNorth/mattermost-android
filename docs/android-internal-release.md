@@ -21,6 +21,9 @@ The Google Play internal track delivers updates to testers who have opted in and
    git push origin refs/tags/android-v2.46.2-842
    ```
 
+A release tag reuses the encrypted bundle from a successful matching verification tag on the exact same commit while the artifact is available.
+If verification was skipped, the artifact has expired, or its digest fails validation, the release builds from source.
+
 The same workflow can build an encrypted unsigned bundle on demand from the default branch. GitHub retains the encrypted artifact for three days. The bundle includes the matching R8 mapping for Play crash reports. The version code used by the manual workflow defaults to the upstream Gradle value.
 
 ## Configuration

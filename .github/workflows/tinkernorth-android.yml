@@ -13,6 +13,9 @@ jobs:
     if: github.repository == 'TinkerNorth/mattermost-android' && !github.event.deleted && (github.event_name == 'push' || github.ref == 'refs/heads/tinkernorth-android')
     runs-on: ubuntu-24.04
     environment: android-build
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -41,7 +44,51 @@ jobs:
           fi
           echo "TINKERNORTH_ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
 
+      - name: Reuse the bundle from a matching verification tag
+        id: verified
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/android-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          workflow=".github/workflows/tinkernorth-android.yml"
+          sha="$(git rev-parse HEAD)"
+          check_tag="android-check-${GITHUB_REF_NAME#android-}"
+          archive="$RUNNER_TEMP/verification.zip"
+          bundle="$RUNNER_TEMP/app-unsigned.aab.gpg"
+          trap 'rm -f "$archive" "$bundle.partial"' EXIT
+
+          if ! gh api --paginate "$actions/workflows/${workflow##*/}/runs?head_sha=$sha&event=push&status=success&per_page=100" 2>/dev/null |
+              jq -r --arg sha "$sha" --arg tag "$check_tag" --arg path "$workflow" --argjson repo "$GITHUB_REPOSITORY_ID" '
+                .workflow_runs[] | select(.repository.id == $repo and .head_repository.id == $repo and
+                  .path == $path and .event == "push" and .head_sha == $sha and .head_branch == $tag and
+                  .status == "completed" and .conclusion == "success") | [.id, .updated_at] | @tsv' > "$RUNNER_TEMP/check-runs"; then
+            echo "Verification history unavailable. Building from source."
+            exit 0
+          fi
+          while IFS=$'\t' read -r run completed; do
+            artifact="$(gh api "$actions/runs/$run/artifacts?name=encrypted-android-bundle" 2>/dev/null |
+              jq -r --arg completed "$completed" 'first(.artifacts[] |
+                select(.name == "encrypted-android-bundle" and .expired == false and .created_at <= $completed and
+                  (.expires_at | fromdateiso8601) > now and (.digest // "" | test("^sha256:[0-9a-f]{64}$"))) |
+                [.id, .digest] | @tsv) // empty')" || continue
+            [[ -n "$artifact" ]] || continue
+            IFS=$'\t' read -r id digest <<< "$artifact"
+            if gh api "$actions/artifacts/$id/zip" > "$archive" 2>/dev/null &&
+                printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum -c - > /dev/null 2>&1 &&
+                [[ "$(unzip -Z1 "$archive")" == 'app-unsigned.aab.gpg' ]] &&
+                unzip -p "$archive" app-unsigned.aab.gpg > "$bundle.partial" && [[ -s "$bundle.partial" ]]; then
+              mv "$bundle.partial" "$bundle"
+              echo "reused=true" >> "$GITHUB_OUTPUT"
+              echo "Reusing the verified encrypted bundle from run $run."
+              exit 0
+            fi
+          done < "$RUNNER_TEMP/check-runs"
+          echo "No matching verified bundle is available. Building from source."
+
       - name: Validate the artifact encryption recipient
+        if: steps.verified.outputs.reused != 'true'
         shell: bash
         env:
           PUBLIC_KEY: ${{ secrets.ANDROID_ARTIFACT_PUBLIC_KEY }}
@@ -59,26 +106,31 @@ jobs:
           fi
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        if: steps.verified.outputs.reused != 'true'
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
 
       - uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
+        if: steps.verified.outputs.reused != 'true'
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Free space for all four Android architectures
+        if: steps.verified.outputs.reused != 'true'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/ghcup /opt/ghc /usr/local/share/boost
           df -h .
 
       - name: Prepare the Android toolchain
+        if: steps.verified.outputs.reused != 'true'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1' 'emulator'
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
 
       - name: Install dependencies and generate mobile assets
+        if: steps.verified.outputs.reused != 'true'
         run: |
           git config --global url.https://github.com/.insteadOf ssh://git@github.com/
           git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -86,6 +138,7 @@ jobs:
           ./node_modules/.bin/jetify
 
       - name: Configure the Android Firebase client
+        if: steps.verified.outputs.reused != 'true'
         env:
           FIREBASE_CLIENT_JSON: ${{ secrets.ANDROID_FIREBASE_CLIENT_JSON }}
           ANDROID_APPLICATION_ID: ${{ secrets.ANDROID_APPLICATION_ID }}
@@ -108,6 +161,7 @@ jobs:
           printf '%s\n' "$FIREBASE_CLIENT_JSON" > android/app/src/unsigned/google-services.json
 
       - name: Build unsigned Play bundle
+        if: steps.verified.outputs.reused != 'true'
         env:
           ANDROID_APPLICATION_ID: ${{ secrets.ANDROID_APPLICATION_ID }}
         working-directory: android
@@ -128,6 +182,7 @@ jobs:
           fi
 
       - name: Encrypt the unsigned bundle
+        if: steps.verified.outputs.reused != 'true'
         run: |
           shopt -s nullglob
           bundles=(android/app/build/outputs/bundle/unsigned/*.aab)
