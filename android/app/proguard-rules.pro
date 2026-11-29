@@ -23,3 +23,7 @@
 -keep,allowoptimization class ch.qos.logback.** extends ch.qos.logback.core.pattern.Converter {
     public <init>();
 }
+
+# Expo reads Kotlin record annotations through reflection to decode JavaScript options.
+-keep @interface expo.modules.kotlin.records.Field { *; }
+-keep @interface expo.modules.kotlin.records.Required { *; }
