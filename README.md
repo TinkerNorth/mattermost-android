@@ -1,4 +1,10 @@
-# Mattermost Mobile v2
+# TinkerNorth Mattermost for Android
+
+This repository contains TinkerNorth’s Android build of Mattermost Mobile for its invite-only workspace. Invited testers install the app through the Google Play internal testing track. Workspace access requires a separate Mattermost account.
+
+The `tinkernorth-android` branch follows stable Mattermost Mobile releases. On first launch, enter the workspace address supplied with your invitation. The distribution build takes its Android application ID and Firebase configuration from encrypted GitHub Actions secrets. This fork retains the upstream license and notices.
+
+## Upstream Mattermost Mobile v2
 
 - **Minimum Server versions:** Current ESR version (11.7.0+)
 - **Supported iOS versions:** 18.0+

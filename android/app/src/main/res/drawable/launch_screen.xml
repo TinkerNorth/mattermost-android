@@ -1,14 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@color/splashscreen_bg"/>
-    <item android:gravity="center|fill_vertical">
-        <bitmap
-            android:src="@drawable/splash_background"
-            android:tileMode="disabled" />
-    </item>
-    <item>
-        <bitmap
-            android:gravity="center"
-            android:src="@drawable/splash"/>
-    </item>
+    <item android:drawable="@color/tinkernorth_green" />
+    <item android:width="108dp" android:height="108dp" android:gravity="center"
+        android:drawable="@drawable/tinkernorth_mark" />
 </layer-list>

@@ -36,7 +36,6 @@ const TosPrivacyContainer = ({config, onPressTOS, onPressPrivacyPolicy}: TosPriv
     const style = getStyleSheet(theme);
 
     const hasTermsOfServiceLink = Boolean(config.TermsOfServiceLink);
-    const hasPrivacyPolicyLink = Boolean(config.PrivacyPolicyLink);
 
     return (
         <>
@@ -49,20 +48,18 @@ const TosPrivacyContainer = ({config, onPressTOS, onPressPrivacyPolicy}: TosPriv
                     testID='about.terms_of_service'
                 />
             )}
-            {hasTermsOfServiceLink && hasPrivacyPolicyLink && (
+            {hasTermsOfServiceLink && (
                 <Text style={[style.footerText, style.hyphenText]}>
                     {' - '}
                 </Text>
             )}
-            {hasPrivacyPolicyLink && (
-                <FormattedText
-                    id={'mobile.privacy_link'}
-                    defaultMessage='Privacy Policy'
-                    style={style.noticeLink}
-                    onPress={onPressPrivacyPolicy}
-                    testID='about.privacy_policy'
-                />
-            )}
+            <FormattedText
+                id={'mobile.privacy_link'}
+                defaultMessage='Privacy Policy'
+                style={style.noticeLink}
+                onPress={onPressPrivacyPolicy}
+                testID='about.privacy_policy'
+            />
         </>
     );
 };

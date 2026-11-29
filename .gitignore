@@ -1,4 +1,9 @@
 assets/override
+android/app/src/unsigned/google-services.json
+*.jks
+*.p12
+*.keystore
+!android/app/debug.keystore
 dist
 build-ios
 *.zip
