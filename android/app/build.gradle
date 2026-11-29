@@ -174,6 +174,9 @@ android {
         unsigned {
             signingConfig null
             matchingFallbacks = ['release']
+            minifyEnabled true
+            shrinkResources true
+            setProguardFiles([getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'])
         }
     }
 
@@ -190,6 +193,24 @@ android {
             }
         }
     }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType('unsigned')) { variant ->
+        def playApplicationId = providers.environmentVariable('ANDROID_APPLICATION_ID')
+        if (playApplicationId.isPresent()) {
+            variant.applicationId.set(playApplicationId)
+        }
+        def playVersionCode = providers.environmentVariable('TINKERNORTH_ANDROID_VERSION_CODE')
+        if (playVersionCode.isPresent()) {
+            variant.outputs.each { output -> output.versionCode.set(playVersionCode.map { it.toInteger() }) }
+        }
+    }
+}
+
+// Metro imports this generated JSON, but its Gradle task only tracks JS and TS files.
+tasks.matching { it.name == 'createBundleUnsignedJsAndAssets' }.configureEach {
+    inputs.file('../../dist/assets/config.json').withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 repositories {

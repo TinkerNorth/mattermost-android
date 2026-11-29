@@ -1,0 +1,241 @@
+name: Android bundle
+
+on:
+  push:
+    tags: ['android-v*', 'android-check-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    if: github.repository == 'TinkerNorth/mattermost-android' && !github.event.deleted && (github.event_name == 'push' || github.ref == 'refs/heads/tinkernorth-android')
+    runs-on: ubuntu-24.04
+    environment: android-build
+    outputs:
+      version_code: ${{ steps.tag.outputs.version_code }}
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check internal release tag
+        id: tag
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD origin/tinkernorth-android || {
+            echo "::error::Tag a commit from the tinkernorth-android branch."
+            exit 1
+          }
+          if [[ ! "$GITHUB_REF_NAME" =~ ^android(-check)?-v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]{0,9})$ ]]; then
+            echo "::error::Expected android-vVERSION-CODE or android-check-vVERSION-CODE."
+            exit 1
+          fi
+          version="${BASH_REMATCH[2]}"
+          code="${BASH_REMATCH[3]}"
+          if [[ "$version" != "$(jq -r .version package.json)" ]] || (( code > 2100000000 )); then
+            echo "::error::Check the tag against package.json and the Android version code limit."
+            exit 1
+          fi
+          echo "TINKERNORTH_ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "version_code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Validate the artifact encryption recipient
+        shell: bash
+        env:
+          PUBLIC_KEY: ${{ secrets.ANDROID_ARTIFACT_PUBLIC_KEY }}
+        run: |
+          recipient="$RUNNER_TEMP/chat-artifact-recipient.asc"
+          printf '%s\n' "$PUBLIC_KEY" > "$recipient"
+          if [[ "$PUBLIC_KEY" != '-----BEGIN PGP PUBLIC KEY BLOCK-----'* ||
+                "$PUBLIC_KEY" == *'PRIVATE KEY BLOCK'* ]] ||
+              ! gpg --batch --with-colons --show-keys "$recipient" 2>/dev/null |
+                  awk -F: '$1 == "pub" {keys++; if ($12 ~ /E/) usable++}
+                           $1 == "sec" || $1 == "ssb" {secret = 1}
+                           END {exit !(keys == 1 && usable == 1 && !secret)}'; then
+            echo "::error::Set ANDROID_ARTIFACT_PUBLIC_KEY to one ASCII-armored, encryption-capable public key."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Free space for all four Android architectures
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/ghcup /opt/ghc /usr/local/share/boost
+          df -h .
+
+      - name: Prepare the Android toolchain
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+
+      - name: Install dependencies and generate mobile assets
+        run: |
+          git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+          npm ci
+          ./node_modules/.bin/jetify
+
+      - name: Configure the Android Firebase client
+        env:
+          FIREBASE_CLIENT_JSON: ${{ secrets.ANDROID_FIREBASE_CLIENT_JSON }}
+          ANDROID_APPLICATION_ID: ${{ secrets.ANDROID_APPLICATION_ID }}
+        run: |
+          umask 077
+          if [[ ! "$ANDROID_APPLICATION_ID" =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]] ||
+              ! jq -e --arg app "$ANDROID_APPLICATION_ID" '
+                type == "object" and (has("private_key") | not) and
+                (.project_info.project_number | type == "string") and
+                any(.client[]?; .client_info.android_client_info.package_name == $app)' \
+                <<< "$FIREBASE_CLIENT_JSON" > /dev/null 2>&1; then
+            echo "::error::Check the Android application ID and Firebase client configuration secrets."
+            exit 1
+          fi
+          # GitHub also needs the individual strings masked when a secret contains JSON.
+          jq -r '.. | strings | select(length > 0) | gsub("%"; "%25") |
+            gsub("\r"; "%0D") | gsub("\n"; "%0A") | "::add-mask::" + .' <<< "$FIREBASE_CLIENT_JSON"
+          mkdir -p android/app/src/unsigned
+          printf '%s\n' "$FIREBASE_CLIENT_JSON" > android/app/src/unsigned/google-services.json
+
+      - name: Build unsigned Play bundle
+        env:
+          ANDROID_APPLICATION_ID: ${{ secrets.ANDROID_APPLICATION_ID }}
+        working-directory: android
+        run: |
+          # Gradle and its plugins can print values derived from the Firebase configuration.
+          if ! ./gradlew --no-daemon --max-workers=2 :app:bundleUnsigned > "$RUNNER_TEMP/gradle.log" 2>&1; then
+            echo "::error::Gradle could not build the release bundle. Reproduce locally with the release configuration."
+            exit 1
+          fi
+
+      - name: Encrypt the unsigned bundle
+        run: |
+          shopt -s nullglob
+          bundles=(android/app/build/outputs/bundle/unsigned/*.aab)
+          if (( ${#bundles[@]} != 1 )); then
+            echo "::error::Expected exactly one unsigned Android App Bundle."
+            exit 1
+          fi
+          if ! gpg --batch --throw-keyids --recipient-file "$RUNNER_TEMP/chat-artifact-recipient.asc" \
+              --output "$RUNNER_TEMP/app-unsigned.aab.gpg" --encrypt "${bundles[0]}" 2>/dev/null; then
+            echo "::error::Could not encrypt the unsigned bundle for the configured recipient."
+            exit 1
+          fi
+
+      - id: artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: encrypted-android-bundle
+          path: ${{ runner.temp }}/app-unsigned.aab.gpg
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+          compression-level: 0
+
+  play:
+    name: Sign and verify or release to internal testing
+    needs: bundle
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: play-internal
+    concurrency:
+      group: android-play-internal
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.bundle.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/encrypted
+
+      - name: Decrypt and validate the Play bundle
+        env:
+          ARTIFACT_PRIVATE_KEY: ${{ secrets.ANDROID_ARTIFACT_PRIVATE_KEY }}
+          ANDROID_APPLICATION_ID: ${{ secrets.ANDROID_APPLICATION_ID }}
+          TAG_VERSION_CODE: ${{ needs.bundle.outputs.version_code }}
+        run: |
+          umask 077
+          export GNUPGHOME="$RUNNER_TEMP/play-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$ARTIFACT_PRIVATE_KEY" | gpg --batch --quiet --import 2>/dev/null
+          unset ARTIFACT_PRIVATE_KEY
+          unsigned="$RUNNER_TEMP/app-unsigned.aab"
+          gpg --batch --quiet --output "$unsigned" --decrypt "$RUNNER_TEMP/encrypted/app-unsigned.aab.gpg" 2>/dev/null
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/bundletool.jar" \
+            https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum --check
+          manifest=(java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest "--bundle=$unsigned")
+          [[ -n "$ANDROID_APPLICATION_ID" && "$("${manifest[@]}" --xpath='/manifest/@package' 2>/dev/null)" == "$ANDROID_APPLICATION_ID" ]]
+          [[ "$("${manifest[@]}" --xpath='/manifest/@android:versionName' 2>/dev/null)" == "$(jq -r .version package.json)" ]]
+          [[ -n "$TAG_VERSION_CODE" && "$("${manifest[@]}" --xpath='/manifest/@android:versionCode' 2>/dev/null)" == "$TAG_VERSION_CODE" ]]
+          # Play reads the per-build R8 mapping directly from this bundle.
+          unzip -p "$unsigned" BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map > "$RUNNER_TEMP/proguard.map"
+          test -s "$RUNNER_TEMP/proguard.map"
+
+      - name: Sign and verify the upload certificate
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_CERT_SHA256: ${{ secrets.ANDROID_UPLOAD_CERT_SHA256 }}
+        run: |
+          umask 077
+          keystore="$RUNNER_TEMP/upload.p12"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          alias_name="$(keytool -J-Duser.language=en -list -v -storetype PKCS12 -keystore "$keystore" \
+            -storepass:env KEYSTORE_PASSWORD 2>/dev/null | awk '/^Alias name: / { sub(/^Alias name: /, ""); print }')"
+          [[ -n "$alias_name" && "$alias_name" != *$'\n'* ]]
+          signed="$RUNNER_TEMP/app-upload.aab"
+          jarsigner -storetype PKCS12 -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD \
+            -signedjar "$signed" "$RUNNER_TEMP/app-unsigned.aab" "$alias_name" >/dev/null 2>&1
+          jarsigner -verify "$signed" >/dev/null 2>&1
+          actual="$(keytool -printcert -rfc -jarfile "$signed" 2>/dev/null | \
+            openssl x509 -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
+          expected="$(printf '%s' "$UPLOAD_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" == "$actual" ]]
+
+      - name: Verify Play access or publish the tagged internal build
+        env:
+          PROVIDER: ${{ secrets.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT }}
+          ANDROID_APPLICATION_ID: ${{ secrets.ANDROID_APPLICATION_ID }}
+          TAG_VERSION_CODE: ${{ needs.bundle.outputs.version_code }}
+        run: |
+          umask 077
+          auth_dir="$(mktemp -d)"
+          trap 'rm -rf "$auth_dir"' EXIT
+          export GOOGLE_APPLICATION_CREDENTIALS="$auth_dir/credentials.json"
+          export CLOUDSDK_CONFIG="$auth_dir/gcloud"
+          if ! curl --fail --silent --get "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+              -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              --data-urlencode "audience=https://iam.googleapis.com/$PROVIDER" > "$auth_dir/subject.json" ||
+              ! gcloud iam workload-identity-pools create-cred-config "$PROVIDER" \
+                --service-account="$SERVICE_ACCOUNT" --credential-source-file="$auth_dir/subject.json" \
+                --credential-source-type=json --credential-source-field-name=value \
+                --output-file="$GOOGLE_APPLICATION_CREDENTIALS" >/dev/null 2>&1 ||
+              ! PLAY_ACCESS_TOKEN="$(gcloud auth application-default print-access-token \
+                --scopes=https://www.googleapis.com/auth/androidpublisher 2>/dev/null)" || [[ -z "$PLAY_ACCESS_TOKEN" ]]; then
+            echo "::error::Google authentication failed. Check the protected environment and workload identity configuration."
+            exit 1
+          fi
+          echo "::add-mask::$PLAY_ACCESS_TOKEN"
+          export PLAY_ACCESS_TOKEN
+          python3 scripts/tinkernorth-publish-internal.py "$RUNNER_TEMP/app-upload.aab"

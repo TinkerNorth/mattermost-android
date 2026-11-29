@@ -13,3 +13,8 @@
 -keep class io.jsonwebtoken.** { *; }
 -keepnames class io.jsonwebtoken.* { *; }
 -keepnames interface io.jsonwebtoken.* { *; }
+
+# WatermelonDB looks up this method by its literal class and method name in JNI.
+-keep,allowoptimization class com.nozbe.watermelondb.jsi.JSIInstaller {
+    static java.lang.String _resolveDatabasePath(java.lang.String);
+}

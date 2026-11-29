@@ -4,6 +4,8 @@ This repository contains TinkerNorth’s Android build of Mattermost Mobile for 
 
 The `tinkernorth-android` branch follows stable Mattermost Mobile releases. On first launch, enter the workspace address supplied with your invitation. The distribution build takes its Android application ID and Firebase configuration from encrypted GitHub Actions secrets. This fork retains the upstream license and notices.
 
+Maintainers can [publish a tagged internal build](docs/android-internal-release.md) and [merge upstream releases](docs/tinkernorth-upstream.md).
+
 ## Upstream Mattermost Mobile v2
 
 - **Minimum Server versions:** Current ESR version (11.7.0+)

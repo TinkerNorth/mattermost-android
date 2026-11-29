@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Calls module resolves these raw resources by name supplied by JavaScript. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/calls_*,@raw/ringback" />
