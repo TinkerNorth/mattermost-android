@@ -77,11 +77,14 @@ jobs:
           df -h .
 
       - name: Prepare the Android toolchain
-        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1' 'emulator'
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
 
       - name: Install dependencies and generate mobile assets
         run: |
           git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
           npm ci
           ./node_modules/.bin/jetify
 
@@ -113,7 +116,16 @@ jobs:
         run: |
           # Gradle and its plugins can print values derived from the Firebase configuration.
           if ! ./gradlew --no-daemon --max-workers=2 :app:bundleUnsigned > "$RUNNER_TEMP/gradle.log" 2>&1; then
-            echo "::error::Gradle could not build the release bundle. Reproduce locally with the release configuration."
+            log="$RUNNER_TEMP/gradle.log"
+            if grep -qiE 'No space left on device|not enough space' "$log"; then
+              echo "::error::The hosted runner ran out of disk space."
+            elif grep -qiE 'Java heap space|OutOfMemoryError|daemon disappeared' "$log"; then
+              echo "::error::The Gradle process exhausted memory or stopped unexpectedly."
+            elif grep -qiE 'Could not resolve|Could not download|Could not GET' "$log"; then
+              echo "::error::Gradle could not retrieve a build dependency."
+            else
+              echo "::error::Gradle could not build the bundle. Reproduce locally using the release configuration."
+            fi
             exit 1
           fi
 

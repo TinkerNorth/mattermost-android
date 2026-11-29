@@ -18,3 +18,8 @@
 -keep,allowoptimization class com.nozbe.watermelondb.jsi.JSIInstaller {
     static java.lang.String _resolveDatabasePath(java.lang.String);
 }
+
+# TurboLog's Logback patterns instantiate token converters through public constructors.
+-keep,allowoptimization class ch.qos.logback.** extends ch.qos.logback.core.pattern.Converter {
+    public <init>();
+}
