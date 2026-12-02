@@ -2,7 +2,9 @@
 
 The Google Play internal track delivers updates to testers who have opted in and installed the app through Play. Auto-update timing depends on each tester’s Play settings. A fresh installation asks for the workspace address. Share it privately with testers.
 
-## Publish a reviewed commit
+Official stable versions use the [nightly release workflow](tinkernorth-upstream.md).
+
+## Manually publish a reviewed commit
 
 1. Merge the desired changes into `tinkernorth-android`. After an upstream update, check `package.json` for the new version name.
 2. Pick an Android version code higher than every code previously uploaded to this Play app. The final number in the tag supplies the code. The examples below use version `2.46.2` and code `842`.
@@ -37,6 +39,6 @@ The same workflow can build an encrypted unsigned bundle on demand from the defa
 | `play-internal` | `ANDROID_ARTIFACT_PRIVATE_KEY` | Decrypt the intermediate bundle on a fresh signing runner |
 | `play-internal` | `GOOGLE_WORKLOAD_IDENTITY_PROVIDER`, `GOOGLE_PLAY_SERVICE_ACCOUNT` | Exchange GitHub OIDC for short-lived Google Play API access |
 
-The build environment accepts the default branch and the two tag patterns. The signing environment accepts only `android-v*` and `android-check-v*` tags. Repository administrators control those tags. Google Cloud must trust this repository’s immutable IDs, release workflow, tag push and signing environment. In Play Console, grant the service account access to this app and its testing tracks. The Android Firebase client file is separate from the server-side FCM sender credential.
+The build environment accepts the default branch and the two tag patterns. The signing environment accepts only `android-v*` and `android-check-v*` tags. Repository administrators control verification tags. The nightly promotion key can create release tags. Existing tags are protected against changes by that key. Google Cloud must trust this repository’s immutable IDs, release workflow, tag push and signing environment. In Play Console, grant the service account access to this app and its testing tracks. The Android Firebase client file is separate from the server-side FCM sender credential.
 
-Reviewers can follow the [upstream update guide](tinkernorth-upstream.md) when merging a new Mattermost release.
+For a manually shipped new upstream version, verify the successful Play upload, then create the fork’s matching `vX.Y.Z` tag at that shipped commit so the nightly recognizes it. Keep an existing version alias on its original commit when shipping a fork-only rebuild.
