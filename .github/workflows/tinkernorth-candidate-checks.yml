@@ -1,0 +1,117 @@
+name: Check Android release candidate
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: Shipping branch commit used to prepare the candidate
+        required: true
+        type: string
+      candidate:
+        description: Exact commit to test
+        required: true
+        type: string
+      artifact_id:
+        description: ID of the candidate Git bundle in this workflow run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [JavaScript, Android]
+    env:
+      HUSKY: '0'
+      # A second client in the committed public Firebase file exercises the package override.
+      ANDROID_APPLICATION_ID: com.mattermost.rn
+      TINKERNORTH_ANDROID_VERSION_CODE: '123456'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ inputs.artifact_id }}
+          path: ${{ runner.temp }}/candidate-input
+          merge-multiple: true
+      - name: Check out the proposed merge
+        env:
+          EXPECTED_BASE: ${{ inputs.base }}
+          EXPECTED_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          [[ "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_BASE" ]]
+          git fetch --no-tags "$RUNNER_TEMP/candidate-input/stable-candidate.bundle" refs/heads/nightly-tested
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_CANDIDATE" ]]
+          git merge-base --is-ancestor "$EXPECTED_BASE" "$EXPECTED_CANDIDATE"
+          git checkout --detach "$EXPECTED_CANDIDATE"
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
+        if: matrix.check == 'Android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare the emulator required by npm preinstall
+        run: |
+          if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'emulator'
+          fi
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Prepare the hosted Android runner
+        if: matrix.check == 'Android'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/ghcup /opt/ghc /usr/local/share/boost
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+      - name: Install locked dependencies and generate assets
+        run: |
+          git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          npm ci
+      - name: Check lint and types
+        if: matrix.check == 'JavaScript'
+        run: npm run check
+      - name: Check translations
+        if: matrix.check == 'JavaScript'
+        run: ./scripts/precommit/i18n.sh
+      - name: Run Jest
+        if: matrix.check == 'JavaScript'
+        run: npm run test:ci -- --maxWorkers=2
+      - name: Check mobile test types and Maestro flows
+        if: matrix.check == 'JavaScript'
+        run: |
+          npm --prefix detox ci
+          npm --prefix detox run tsc
+          bash detox/maestro/scripts/validate-flow-headers.sh
+      - name: Build the optimized Android fixture and run native unit tests
+        if: matrix.check == 'Android'
+        run: |
+          mkdir -p android/app/src/unsigned
+          git show HEAD:android/app/google-services.json > android/app/src/unsigned/google-services.json
+          jq -e --arg id "$ANDROID_APPLICATION_ID" \
+            'any(.client[]; .client_info.android_client_info.package_name == $id)' android/app/src/unsigned/google-services.json > /dev/null
+          ./node_modules/.bin/jetify
+          cd android
+          ./gradlew --no-daemon --max-workers=2 :mattermost_rnshare:testDebugUnitTest :mattermost_rnutils:testDebugUnitTest :app:bundleUnsigned
+          shopt -s nullglob
+          bundles=(app/build/outputs/bundle/unsigned/*.aab)
+          [[ "${#bundles[@]}" == 1 ]]
+          mv "${bundles[0]}" "$RUNNER_TEMP/fixture.aab"
+          # Make room for the system image and APKs after the native build.
+          rm -rf app/build app/.cxx
+      - name: Verify the bundle and cold-launch it on a fresh emulator
+        if: matrix.check == 'Android'
+        timeout-minutes: 25
+        run: bash scripts/tinkernorth-emulator-smoke.sh "$RUNNER_TEMP/fixture.aab"

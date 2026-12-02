@@ -303,4 +303,4 @@ jobs:
           fi
           echo "::add-mask::$PLAY_ACCESS_TOKEN"
           export PLAY_ACCESS_TOKEN
-          python3 scripts/tinkernorth-publish-internal.py "$RUNNER_TEMP/app-upload.aab"
+          python3 -I scripts/tinkernorth-publish-internal.py "$RUNNER_TEMP/app-upload.aab"

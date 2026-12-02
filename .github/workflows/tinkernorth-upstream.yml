@@ -1,33 +1,142 @@
-name: Check for Mattermost updates
+name: Nightly stable Android release
 
 on:
   schedule:
-    - cron: '17 14 * * 1'
+    - cron: '17 7 * * *'
   workflow_dispatch:
     inputs:
-      release:
-        description: Stable upstream release, such as v2.46.2 (blank uses latest)
-        required: false
-        type: string
+      checks_only:
+        description: Run the full candidate checks without merging or publishing
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
-  group: tinkernorth-upstream
+  group: tinkernorth-stable-release
+  cancel-in-progress: false
 
 jobs:
-  propose-update:
+  plan:
+    name: Find the latest official stable release
     if: github.repository == 'TinkerNorth/mattermost-android' && github.ref == 'refs/heads/tinkernorth-android'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      base: ${{ steps.plan.outputs.base }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      upstream_sha: ${{ steps.plan.outputs.upstream_sha }}
+      version: ${{ steps.plan.outputs.version }}
+      code: ${{ steps.plan.outputs.code }}
+      tag: ${{ steps.plan.outputs.tag }}
+      test_base: ${{ steps.rehearsal.outputs.base || steps.plan.outputs.base }}
+      test_candidate: ${{ steps.rehearsal.outputs.candidate || steps.plan.outputs.candidate }}
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Open an upstream release PR
+      - name: Check the release automation
+        run: python3 -I -m unittest discover -s scripts/tests -p 'test_tinkernorth_stable_*.py'
+      - name: Prepare the exact merge candidate
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.release }}
-        shell: bash
-        run: scripts/tinkernorth-sync-upstream.sh ${RELEASE:+"$RELEASE"}
+        run: |
+          git config user.name 'TinkerNorth release automation'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 -I scripts/tinkernorth-stable-candidate.py
+      - name: Prepare current shipping source for a checks-only rehearsal
+        id: rehearsal
+        if: inputs.checks_only && steps.plan.outputs.mode != 'release'
+        run: |
+          base=$(git rev-parse HEAD^1)
+          candidate=$(git rev-parse HEAD)
+          git update-ref refs/heads/nightly-tested "$candidate"
+          git bundle create "$RUNNER_TEMP/stable-candidate.bundle" refs/heads/nightly-tested "^$base"
+          printf 'base=%s\ncandidate=%s\n' "$base" "$candidate" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: steps.plan.outputs.mode == 'release' || inputs.checks_only
+        id: bundle
+        with:
+          name: stable-candidate
+          path: ${{ runner.temp }}/stable-candidate.bundle
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Summarize the nightly check
+        env:
+          MODE: ${{ steps.plan.outputs.mode }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          CANDIDATE: ${{ steps.plan.outputs.candidate }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          case "$MODE" in
+            noop) description="Already delivered to Play internal testing" ;;
+            resume) description="Resuming the pending Play release" ;;
+            release) description="Prepared a new candidate for testing" ;;
+            *) exit 1 ;;
+          esac
+          printf '%s for **v%s**.\n\nAndroid tag %s at %s.\n' "$description" "$VERSION" "$TAG" "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: Test the proposed merge
+    needs: plan
+    if: needs.plan.outputs.mode == 'release' || inputs.checks_only
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tinkernorth-candidate-checks.yml
+    with:
+      base: ${{ needs.plan.outputs.test_base }}
+      candidate: ${{ needs.plan.outputs.test_candidate }}
+      artifact_id: ${{ needs.plan.outputs.artifact_id }}
+
+  promote:
+    name: Merge and confirm Play internal delivery
+    needs: [plan, verify]
+    if: >-
+      ${{ !cancelled() && !inputs.checks_only && needs.plan.result == 'success' &&
+        ((needs.plan.outputs.mode == 'release' && needs.verify.result == 'success') ||
+         (needs.plan.outputs.mode == 'resume' && needs.verify.result == 'skipped')) }}
+    environment: stable-promotion
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: needs.plan.outputs.mode == 'release'
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact_id }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Promote the tested commit and confirm the Play publisher succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_RELEASE_DEPLOY_KEY: ${{ secrets.STABLE_RELEASE_DEPLOY_KEY }}
+          BASE: ${{ needs.plan.outputs.base }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          CODE: ${{ needs.plan.outputs.code }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          UPSTREAM_SHA: ${{ needs.plan.outputs.upstream_sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          test -n "$STABLE_RELEASE_DEPLOY_KEY"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/github-known-hosts"
+          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/github-known-hosts"
+          eval "$(ssh-agent -s)"
+          trap 'ssh-agent -k >/dev/null' EXIT
+          ssh-add - <<< "$STABLE_RELEASE_DEPLOY_KEY"
+          unset STABLE_RELEASE_DEPLOY_KEY
+          python3 -I scripts/tinkernorth-stable-promote.py
